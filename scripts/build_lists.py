@@ -2,6 +2,7 @@
 import ipaddress
 import re
 import html
+
 import requests
 
 from pathlib import Path
@@ -11,6 +12,7 @@ from html.parser import HTMLParser
 # Paths
 BASE_DIR = Path(__file__).resolve().parent.parent
 SOURCES_FILE = BASE_DIR / "sources.txt"
+CUSTOM_FILE = BASE_DIR / "custom.txt"
 OUTPUT_DIR = BASE_DIR / "public"
 
 
@@ -42,7 +44,6 @@ def download_source(url):
     )
 
     response.raise_for_status()
-
     response.encoding = response.apparent_encoding or "utf-8"
 
     content = response.text
@@ -61,7 +62,6 @@ def extract_ips(content):
 
     result = set()
 
-    # Find possible IP address candidates
     candidates = re.findall(
         r"[0-9A-Fa-f:.]+(?:/\d{1,3})?",
         content
@@ -76,8 +76,10 @@ def extract_ips(content):
         if not candidate:
             continue
 
+        if "." not in candidate and ":" not in candidate:
+            continue
+
         try:
-            # Preserve individual IP addresses
             ip = ipaddress.ip_address(candidate)
             result.add(str(ip))
             continue
@@ -86,7 +88,6 @@ def extract_ips(content):
             pass
 
         try:
-            # Validate and normalize CIDR networks
             network = ipaddress.ip_network(
                 candidate,
                 strict=False
@@ -100,12 +101,63 @@ def extract_ips(content):
     return result
 
 
+def load_custom_ips():
+    """Load manually specified IPs and networks."""
+
+    result = set()
+
+    if not CUSTOM_FILE.exists():
+        print("custom.txt not found. Skipping custom entries.")
+        return result
+
+    print(f"Loading custom addresses: {CUSTOM_FILE}")
+
+    content = CUSTOM_FILE.read_text(encoding="utf-8")
+
+    for line_number, line in enumerate(content.splitlines(), 1):
+
+        line = line.split("#", 1)[0].strip()
+
+        if not line:
+            continue
+
+        try:
+            # Individual IP address
+            ip = ipaddress.ip_address(line)
+            result.add(str(ip))
+            continue
+
+        except ValueError:
+            pass
+
+        try:
+            # CIDR network
+            network = ipaddress.ip_network(
+                line,
+                strict=False
+            )
+
+            result.add(str(network))
+
+        except ValueError:
+            raise ValueError(
+                f"Invalid address in custom.txt, "
+                f"line {line_number}: {line}"
+            )
+
+    print(f"Custom entries loaded: {len(result)}")
+
+    return result
+
+
 def sort_ips(items):
     """Sort IP addresses and networks."""
 
     def sort_key(item):
+
         if "/" in item:
             network = ipaddress.ip_network(item)
+
             return (
                 network.version,
                 int(network.network_address),
@@ -161,10 +213,10 @@ def main():
 
     print(f"Sources found: {len(sources)}")
 
+    # Download and process remote sources
     for url in sources:
 
         content = download_source(url)
-
         ips = extract_ips(content)
 
         if not ips:
@@ -175,6 +227,10 @@ def main():
         print(f"Extracted: {len(ips)} entries")
 
         all_ips.update(ips)
+
+    # Add custom addresses
+    custom_ips = load_custom_ips()
+    all_ips.update(custom_ips)
 
     if not all_ips:
         raise RuntimeError("No IP addresses collected")
@@ -200,7 +256,7 @@ def main():
     save_list("ipv4.txt", ipv4)
     save_list("ipv6.txt", ipv6)
 
-    # Generate a simple index page
+    # Generate index page
     index = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -224,7 +280,8 @@ def main():
     )
 
     print("--------------------------------")
-    print(f"Total unique entries: {len(all_ips)}")
+    print(f"Remote + custom entries: {len(all_ips)}")
+    print(f"Custom entries: {len(custom_ips)}")
     print(f"IPv4 entries: {len(ipv4)}")
     print(f"IPv6 entries: {len(ipv6)}")
     print("Update completed successfully!")
